@@ -41,6 +41,13 @@ echo "== environment =="
 if [ ! -x "$BENCH_ROOT/venv/bin/python" ]; then
     "$UV" venv --python 3.12 "$BENCH_ROOT/venv"
 fi
+# An installed torch satisfies the requirement whatever its build, so a CPU one left by an
+# earlier run would survive a re-run with a CUDA backend. Drop it first, then re-resolve.
+if "$BENCH_ROOT/venv/bin/python" -c 'import sys, torch; sys.exit(0 if "+cu" in torch.__version__ else 1)' 2>/dev/null; then
+    echo "CUDA torch already installed"
+else
+    "$UV" pip uninstall --python "$BENCH_ROOT/venv/bin/python" torch torchvision >/dev/null 2>&1 || true
+fi
 # --extra cellgemma conflicts with --extra dogma by declaration; this benchmark needs neither.
 # TORCH_BACKEND is EXPLICIT, never `auto`: this script runs on a login node, which has no GPU, so
 # `auto` resolves to the CPU build and the job would then ignore the GPU it was allocated.
