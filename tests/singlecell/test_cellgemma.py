@@ -56,6 +56,9 @@ def constant_decoder(value):
 def predictor():
     def make(reply="+C -A +NOT_A_GENE", **kwargs):
         kwargs.setdefault("targets", ["B"])
+        # GENES is 4 genes: deliberately below the input contract, which these tests are not
+        # about. The contract itself is covered further down.
+        kwargs.setdefault("validate_input", False)
         p = CellGemmaPredictor(gene_names=GENES, device="cpu", **kwargs)
         p._tokenizer, p._model = FakeTokenizer(), FakeModel()
         p._tokenizer.reply = reply
@@ -172,7 +175,7 @@ def test_constructor_rejects_ambiguous_arguments():
 
 def test_transform_checks_gene_names_and_shape(predictor):
     with pytest.raises(ValueError, match="gene names"):
-        CellGemmaPredictor(targets=["A"]).transform(np.zeros((1, 4)))
+        CellGemmaPredictor(targets=["A"], validate_input=False).transform(np.zeros((1, 4)))
     with pytest.raises(ValueError, match="Expected"):
         predictor().transform(np.zeros((1, 3)))
 
@@ -184,7 +187,7 @@ def test_gene_names_come_from_the_datamodule():
     class DataModule:
         train_dataset = Dataset()
 
-    p = CellGemmaPredictor(targets=["A"], datamodule=DataModule(), device="cpu")
+    p = CellGemmaPredictor(targets=["A"], datamodule=DataModule(), device="cpu", validate_input=False)
     p._tokenizer, p._model = FakeTokenizer(), FakeModel()
     p._tokenizer.reply = "+B"
     p._decoder = constant_decoder(1.0)
@@ -222,3 +225,110 @@ def test_decoder_files_load_from_a_local_copy(tmp_path, monkeypatch):
     missing = CellGemmaPredictor(targets=["A"], decoder="absent", gene_names=GENES, weights_path=str(tmp_path))
     with pytest.raises(FileNotFoundError, match="absent"):
         missing._ensure_loaded()
+
+
+# ── the input contract: malformed input must error, not fail silently ─────────
+
+
+def good_input(n_rows=2, library_size=12441.0):
+    """Rows that satisfy the contract: one library size, log1p, enough expressed genes."""
+    rng = np.random.default_rng(0)
+    counts = np.zeros((n_rows, 1200), dtype=np.float32)
+    for row in range(n_rows):
+        counts[row, rng.choice(1200, size=900, replace=False)] = rng.gamma(2.0, 3.0, size=900)
+    counts = counts / counts.sum(axis=1, keepdims=True) * library_size
+    return np.log1p(counts)
+
+
+def predictor_for(x, **kwargs):
+    p = CellGemmaPredictor(targets=["B"], gene_names=[f"G{i}" for i in range(x.shape[1])],
+                           device="cpu", **kwargs)
+    p._tokenizer, p._model = FakeTokenizer(), FakeModel()
+    p._tokenizer.reply = "+G1 -G2"
+    p._decoder = constant_decoder(0.1)
+    p._mean_delta = {}
+    p._kg = {}
+    return p
+
+
+def test_input_that_satisfies_the_contract_is_accepted():
+    x = good_input()
+    out = predictor_for(x).transform(x)
+    assert out.shape == x.shape
+
+
+def test_raw_counts_are_rejected_rather_than_silently_misread():
+    raw = np.expm1(good_input()) * 40  # un-logged, so values run into the thousands
+    with pytest.raises(ValueError, match="too large for log1p"):
+        predictor_for(raw).transform(raw)
+
+
+def test_too_few_expressed_genes_is_rejected():
+    sparse_rows = np.zeros((2, 1200), dtype=np.float32)
+    sparse_rows[:, :50] = 2.0
+    with pytest.raises(ValueError, match="too few for a cell sentence"):
+        predictor_for(sparse_rows).transform(sparse_rows)
+
+
+def test_unnormalized_rows_are_rejected():
+    mixed = np.vstack([good_input(1, 12441.0), good_input(1, 60.0)])
+    with pytest.raises(ValueError, match="library sizes spanning"):
+        predictor_for(mixed).transform(mixed)
+
+
+def test_a_declared_library_size_catches_the_wrong_normalization():
+    x = good_input(2, 1e4)  # scanpy's default target_sum, not Norman's 12,441
+    predictor_for(x).transform(x)  # passes without a declaration
+    with pytest.raises(ValueError, match="median library size"):
+        predictor_for(x, expected_library_size=1e6).transform(x)
+    # The near miss matters: 1e4 against 12,441 is a ratio of 0.80, which a loose bound allows.
+    with pytest.raises(ValueError, match="median library size"):
+        predictor_for(x, expected_library_size=12441.0).transform(x)
+    predictor_for(x, expected_library_size=1.05e4).transform(x)  # within 10%
+
+
+def test_the_check_does_not_claim_to_catch_missing_pseudobulking():
+    # Documented limit, asserted so it is not mistaken for a guarantee: single-cell-like rows
+    # pass. Their gene counts and library spread overlap pooled profiles, so no threshold
+    # separates them. Only expected_library_size guards the scale.
+    rng = np.random.default_rng(1)
+    single = np.zeros((4, 1200), dtype=np.float32)
+    for row in range(4):
+        single[row, rng.choice(1200, size=rng.integers(300, 500), replace=False)] = 1.0
+    single = np.log1p(single / single.sum(axis=1, keepdims=True) * 12441.0)
+    predictor_for(single).transform(single)
+
+
+def test_negative_and_non_finite_values_are_rejected():
+    x = good_input()
+    x[0, 0] = -1.0
+    with pytest.raises(ValueError, match="negative values"):
+        predictor_for(x).transform(x)
+    y = good_input()
+    y[0, 0] = np.nan
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        predictor_for(y).transform(y)
+
+
+def test_validation_can_be_turned_off():
+    raw = np.expm1(good_input()) * 40
+    out = predictor_for(raw, validate_input=False).transform(raw)
+    assert out.shape == raw.shape
+
+
+def test_greedy_decoding_is_requested_without_a_temperature():
+    x = good_input()
+    p = predictor_for(x, do_sample=False)
+    p.transform(x)
+    call = p._model.calls[0]
+    assert call["do_sample"] is False
+    assert "temperature" not in call
+
+
+def test_sampling_is_the_default_and_passes_the_temperature():
+    x = good_input()
+    p = predictor_for(x)
+    p.transform(x)
+    call = p._model.calls[0]
+    assert call["do_sample"] is True
+    assert call["temperature"] == 0.7

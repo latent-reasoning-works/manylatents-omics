@@ -86,15 +86,13 @@ def build_expression_space(adata, genes, *, group_size, target_library_size, see
     """Pseudobulk every condition into the decoder's gene space. Returns (controls, truth, report)."""
     import scipy.sparse as sp
 
-    from manylatents.singlecell.preprocessing import pseudobulk
+    from manylatents.singlecell.preprocessing import align_genes, pseudobulk
 
-    symbols = [str(v).upper() for v in adata.var_names]
-    first_column = {}
-    for column, symbol in enumerate(symbols):
-        first_column.setdefault(symbol, column)
-    found = np.array([g in first_column for g in genes])
-    columns = np.array([first_column[g] for g in genes if g in first_column])
-    counts = sp.csr_matrix(adata.X)[:, columns]
+    counts = sp.csr_matrix(adata.X)
+    source_names = list(adata.var_names)
+    # One alignment probe up front, so the report can say how much of the model's vocabulary
+    # this dataset fills before any compute is spent.
+    _, found = align_genes(counts[:1], source_names, genes)
     logger.info(
         "gene space: %d decoder genes, %d found in --adata, %d held at zero",
         len(genes), int(found.sum()), int((~found).sum()),
@@ -103,16 +101,14 @@ def build_expression_space(adata, genes, *, group_size, target_library_size, see
     labels = adata.obs[condition_key].astype(str).values
 
     def pooled(mask, label_seed):
-        pooled_found, _ = pseudobulk(
-            counts[mask], group_size=group_size, random_state=seed + label_seed
-        )
-        if pooled_found.shape[0] == 0:
-            return pooled_found.reshape(0, len(genes))
-        full = np.zeros((pooled_found.shape[0], len(genes)), dtype=np.float32)
-        full[:, found] = pooled_found
-        totals = full.sum(axis=1, keepdims=True)
+        """The vanilla path: pool raw counts, align to the model's genes, scale, log1p."""
+        raw, _ = pseudobulk(counts[mask], group_size=group_size, random_state=seed + label_seed)
+        if raw.shape[0] == 0:
+            return np.zeros((0, len(genes)), dtype=np.float32)
+        aligned, _ = align_genes(raw, source_names, genes)
+        totals = aligned.sum(axis=1, keepdims=True)
         totals[totals == 0] = 1.0
-        return np.log1p(full / totals * target_library_size)
+        return np.log1p(aligned / totals * target_library_size)
 
     controls = pooled(labels == control_value, 0)
     if controls.shape[0] == 0:

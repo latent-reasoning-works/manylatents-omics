@@ -84,22 +84,15 @@ check("knowledge-graph sentences loaded", "MYC" in predictor._kg)
 import scanpy as sc
 import scipy.sparse as sp
 
-from manylatents.singlecell.preprocessing import pseudobulk
+from manylatents.singlecell.preprocessing import align_genes, pseudobulk
 
 adata = sc.read_h5ad("$BENCH_ROOT/$ADATA_NAME")
-symbols = [str(v).upper() for v in adata.var_names]
-first = {}
-for column, symbol in enumerate(symbols):
-    first.setdefault(symbol, column)
-found = np.array([g in first for g in genes])
-columns = np.array([first[g] for g in genes if g in first])
 is_control = (adata.obs["$CONDITION_KEY"].astype(str).values == "$CONTROL_VALUE")
 check("control cells are present", int(is_control.sum()) > 0, f"{int(is_control.sum())} cells")
-pooled, _ = pseudobulk(sp.csr_matrix(adata.X)[np.flatnonzero(is_control)][:, columns],
-                       group_size=3, random_state=0)
-control = np.zeros(len(genes), dtype=np.float32)
-control[found] = pooled[0]
-control = np.log1p(control / control.sum() * $TARGET_LIBRARY_SIZE)
+raw, _ = pseudobulk(sp.csr_matrix(adata.X)[np.flatnonzero(is_control)], group_size=3, random_state=0)
+aligned, found = align_genes(raw[:1], list(adata.var_names), genes)
+check("the dataset fills most of the gene space", found.mean() > 0.9, f"{found.mean()*100:.0f}%")
+control = np.log1p(aligned[0] / aligned[0].sum() * $TARGET_LIBRARY_SIZE).astype(np.float32)
 check("the control cell looks like a cell", 3000 < int((control > 0).sum()) < 12000,
       f"{int((control > 0).sum())} expressed genes")
 

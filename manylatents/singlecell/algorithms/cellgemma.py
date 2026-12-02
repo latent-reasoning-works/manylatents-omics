@@ -163,8 +163,31 @@ class CellGemmaPredictor(FoundationEncoder):
         output: ``"expression"`` for predicted expression, ``"delta"`` for predicted minus control.
         top_k: Number of genes in each cell sentence.
         temperature, max_new_tokens: Sampling settings. The defaults match the model card.
+        do_sample: True samples, which is what the model card specifies and what the published
+            scores were produced with. False decodes greedily, which makes a run reproducible
+            and is the only way to compare two implementations on identical output. Note that
+            batching still changes the result even when greedy: a batch pads to its longest
+            prompt, and bfloat16 matrix products are not associative, so the same cell decoded
+            in a batch of 2 and a batch of 6 can diverge. Hold `batch_size` fixed when comparing.
         batch_size: Prompts per ``generate`` call.
         device: Torch device.
+
+        expected_library_size: the library size the rows were scaled to before ``log1p``, if
+            known. The released files do not record it — it is per dataset in the report's
+            Table M.4 (Norman 12,441; Tahoe 1,543) — so it cannot be checked unless given.
+            Supplying it turns a silent mismatch into an error.
+        validate_input: check that ``transform`` was handed log1p-scale pseudobulk rather than
+            raw counts or a differently normalized matrix. ON by default because the failure is
+            SILENT: measured on a synthetic cell, the model answered a nonsense cell sentence
+            with 3 gene tokens instead of hundreds, and returned a near-empty prediction with no
+            error. Set False only to feed something deliberately unusual.
+
+            What it CANNOT catch, measured against real Norman counts: single cells passed
+            without pooling. Their expressed-gene counts and library spread overlap those of
+            pooled profiles, so no threshold separates them, and the only reliable guard is
+            ``expected_library_size``, which detects the wrong scale but not the wrong unit.
+            Getting the pooling right is the caller's, and a wrong unit degrades the prediction
+            quietly rather than raising.
 
     After ``transform``, ``generations_`` holds the text that the model wrote for each row.
     Sampling is seeded with ``init_seed`` at the start of each ``transform``.
@@ -183,6 +206,9 @@ class CellGemmaPredictor(FoundationEncoder):
         top_k: int = 1000,
         temperature: float = 0.7,
         max_new_tokens: int = 8192,
+        do_sample: bool = True,
+        expected_library_size: Optional[float] = None,
+        validate_input: bool = True,
         batch_size: int = 1,
         device: str = "cuda",
         **kwargs,
@@ -202,6 +228,9 @@ class CellGemmaPredictor(FoundationEncoder):
         self.top_k = top_k
         self.temperature = temperature
         self.max_new_tokens = max_new_tokens
+        self.do_sample = do_sample
+        self.expected_library_size = expected_library_size
+        self.validate_input = validate_input
         self.batch_size = batch_size
         self._tokenizer = None
         self._decoder = None
@@ -285,6 +314,52 @@ class CellGemmaPredictor(FoundationEncoder):
             )
         return np.maximum(0.0, control + self._mean_shift)
 
+    def _validate(self, controls: np.ndarray) -> None:
+        """Reject input that is not log1p-scale pseudobulk. See `validate_input`."""
+        problems = []
+        if not np.isfinite(controls).all():
+            problems.append("contains NaN or infinity")
+        if controls.min() < 0:
+            problems.append(f"has negative values (min {controls.min():.3g})")
+        # log1p of a plausible library size tops out near 10; raw counts run far higher.
+        if controls.max() > 25:
+            problems.append(
+                f"has a maximum of {controls.max():.3g}, too large for log1p values. "
+                "Pass log1p of library-normalized counts, not raw counts"
+            )
+        expressed = (controls > 0).sum(axis=1)
+        if expressed.max() == 0:
+            problems.append("has no expressed genes")
+        elif expressed.max() < 200:
+            problems.append(
+                f"has at most {int(expressed.max())} expressed genes per row, too few for a "
+                "cell sentence of 1,000. Pseudobulk first, or check the gene alignment"
+            )
+        sizes = np.expm1(np.clip(controls, 0, 25)).sum(axis=1)
+        if len(sizes) > 1 and sizes.min() > 0 and sizes.max() / sizes.min() > 10:
+            problems.append(
+                f"has library sizes spanning {sizes.min():.3g} to {sizes.max():.3g}; rows should "
+                "be scaled to one library size before log1p"
+            )
+        if self.expected_library_size is not None and sizes.size:
+            # Tight, because declaring the value is the caller asserting it. Loose bounds let
+            # scanpy's default target_sum of 1e4 pass as Norman's 12,441, a ratio of 0.80.
+            median = float(np.median(sizes))
+            if not 0.9 <= median / self.expected_library_size <= 1.111:
+                problems.append(
+                    f"has a median library size of {median:.3g}, against the declared "
+                    f"expected_library_size={self.expected_library_size:.3g}"
+                )
+        if problems:
+            raise ValueError(
+                "CellGemmaPredictor was handed input it cannot read: "
+                + "; ".join(problems)
+                + ". The model fails SILENTLY on malformed input, returning a near-empty "
+                "prediction rather than an error, so this is checked up front. Expected: "
+                "pseudobulked raw counts, scaled to one library size, then log1p, in the "
+                "decoder's gene order. Pass validate_input=False to skip this."
+            )
+
     # --- FoundationEncoder interface ---
 
     def _supports_batched_forward(self) -> bool:
@@ -307,13 +382,19 @@ class CellGemmaPredictor(FoundationEncoder):
     def _extract_embeddings(self, batch: dict) -> Tensor:
         encoded = {key: value.to(self.device) for key, value in batch["encoded"].items()}
         end_of_turn = self._tokenizer.convert_tokens_to_ids(END_OF_TURN)
+        # temperature is omitted when not sampling: transformers warns that it is unused, and
+        # passing it alongside do_sample=False has meant different things across versions.
+        sampling = (
+            {"do_sample": True, "temperature": self.temperature}
+            if self.do_sample
+            else {"do_sample": False}
+        )
         generated = self._model.generate(
             **encoded,
             max_new_tokens=self.max_new_tokens,
-            do_sample=True,
-            temperature=self.temperature,
             pad_token_id=self._tokenizer.pad_token_id,
             eos_token_id=[self._tokenizer.eos_token_id, end_of_turn],
+            **sampling,
         )
         n_prompt = encoded["input_ids"].shape[1]
         texts = self._tokenizer.batch_decode(generated[:, n_prompt:], skip_special_tokens=True)
@@ -346,6 +427,8 @@ class CellGemmaPredictor(FoundationEncoder):
             raise ValueError(
                 f"Expected (n_cells, {len(self._genes)}) control expression, got {controls.shape}."
             )
+        if self.validate_input:
+            self._validate(controls)
         self.generations_ = []
         # The model samples, so the seed is what makes a run repeatable. It ADVANCES per call:
         # seeding with init_seed every time would make two calls on one control cell return the
