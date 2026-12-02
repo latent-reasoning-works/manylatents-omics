@@ -148,8 +148,19 @@ total_gib = torch.cuda.get_device_properties(0).total_memory / 2**30
 check("a full-length batch of $BATCH_SIZE fits in the GPU", peak_gib < 0.9 * total_gib,
       f"peak {peak_gib:.1f} GiB of {total_gib:.0f} GiB")
 throughput = $BATCH_SIZE * $MAX_NEW_TOKENS / probe_seconds
-print(f"      worst case: {probe_seconds:.0f}s for $BATCH_SIZE x $MAX_NEW_TOKENS tokens "
-      f"= {throughput:.0f} tok/s aggregate; 5.3M tokens would take {5.3e6/throughput/3600:.1f} h",
+# A batch runs until EVERY sequence stops, so it costs its LONGEST member, not its average.
+# 17% of generations hit the cap on the laptop run, so a batch of 16 contains a capped one 95%
+# of the time and nearly every batch runs the full length. Dividing total tokens by throughput
+# ignores that and underestimates by about 3x, so the estimate below uses the measured
+# per-batch time directly.
+n_predictions, p_capped = 2140, 0.17
+p_batch_capped = 1 - (1 - p_capped) ** $BATCH_SIZE
+batches = -(-n_predictions // $BATCH_SIZE)
+print(f"      worst case: {probe_seconds:.0f}s per full-length batch of $BATCH_SIZE "
+      f"= {throughput:.0f} tok/s aggregate", flush=True)
+print(f"      {batches} batches for {n_predictions} predictions; {p_batch_capped*100:.0f}% of "
+      f"batches will contain a capped generation, so expect about "
+      f"{batches * probe_seconds / 3600:.1f} h, not {n_predictions*2499/throughput/3600:.1f} h",
       flush=True)
 
 print()

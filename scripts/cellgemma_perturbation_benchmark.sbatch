@@ -11,16 +11,22 @@
 #   $BENCH_ROOT/venv/            a Python environment with the singlecell and cellgemma extras
 #
 # The driver appends each prediction to <out>.jsonl and skips what is already there, so a job
-# that hits the time limit is CONTINUED by submitting this script again, not restarted. That is
-# why the limit is 6 hours and not a padded 12: measured on the laptop run, 107 conditions x 20
-# control cells is 2,140 generations and 5.3M output tokens, which is 3.7 h at 400 tokens/s
-# aggregate. Underestimating costs a resubmit; overestimating costs queue time on every run.
+# that hits the time limit is CONTINUED by submitting this script again, not restarted.
+#
+# The limit is MEASURED, not guessed, and the measurement is counter-intuitive. `generate` runs a
+# batch until EVERY sequence stops, so a batch costs its LONGEST member. 17% of generations hit
+# the 8,192-token cap, so a batch of 16 contains a capped one 95% of the time and nearly every
+# batch runs the full length. The smoke probe timed a full-length batch of 16 at 502 s on an
+# A100, and 2,140 predictions is 134 such batches: about 18 h, where dividing total tokens by
+# throughput would have said 5.7 h. Larger batches help twice over here, since the per-batch cost
+# is already pinned near the cap: batch 32 is about 9 h, and peak memory at 16 was only 25 GiB of
+# 79 GiB. 12 h plus one resubmit is the compromise at batch 16.
 #SBATCH --job-name=cellgemma-bench
 #SBATCH --partition=main
 #SBATCH --gres=gpu:a100l:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
-#SBATCH --time=06:00:00
+#SBATCH --time=12:00:00
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.out
 

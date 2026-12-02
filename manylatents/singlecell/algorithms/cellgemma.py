@@ -402,6 +402,11 @@ class CellGemmaPredictor(FoundationEncoder):
         for text, control, baseline in zip(texts, batch["controls"], batch["baselines"]):
             up, down = parse_signed_genes(text, self._gene_to_idx)
             predicted = baseline + residual_from_genes(up, down, baseline, self._decoder)
+            # The decoder's activation guarantees baseline + residual >= 0 in exact arithmetic,
+            # but not in float32: measured -4.55e-13 on an A100. Expression cannot be negative,
+            # so the guarantee is made true here rather than left as an almost. The delta below
+            # is computed after clamping and may of course be negative.
+            np.maximum(predicted, 0.0, out=predicted)
             rows.append(predicted - control if self.output == "delta" else predicted)
             self.generations_.append(text.strip())
         return torch.from_numpy(np.stack(rows))

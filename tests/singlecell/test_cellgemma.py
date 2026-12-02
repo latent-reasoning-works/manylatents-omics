@@ -332,3 +332,21 @@ def test_sampling_is_the_default_and_passes_the_temperature():
     call = p._model.calls[0]
     assert call["do_sample"] is True
     assert call["temperature"] == 0.7
+
+
+def test_predicted_expression_is_never_negative():
+    # The decoder's activation guarantees this in exact arithmetic but not in float32: an A100
+    # produced -4.55e-13. Expression cannot be negative, so the wrapper clamps.
+    x = good_input()
+    p = predictor_for(x)
+    p._decoder = constant_decoder(-1e9)  # drive the residual far below the baseline
+    out = p.transform(x)
+    assert float(out.min()) >= 0.0
+
+
+def test_a_delta_may_still_be_negative_after_clamping():
+    x = good_input()
+    p = predictor_for(x, output="delta")
+    p._decoder = constant_decoder(-1e9)
+    out = p.transform(x)
+    assert float(out.min()) < 0.0
