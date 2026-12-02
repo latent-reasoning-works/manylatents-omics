@@ -9,13 +9,14 @@
 #   2. the model loads on that device in bfloat16 from the staged local copy, no network
 #   3. one generation from a REAL pooled control cell returns signed gene tokens in that space
 #   4. the expression decoder moves the genes the model listed, and nothing else
-#   5. the driver runs end to end on one condition and writes finite scores
+#   5. a FULL-LENGTH batch of BATCH_SIZE fits, which also measures real throughput
+#   6. the driver runs end to end on one condition and writes finite scores
 #SBATCH --job-name=cellgemma-smoke
 #SBATCH --partition=main
 #SBATCH --gres=gpu:a100l:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=48G
-#SBATCH --time=00:40:00
+#SBATCH --time=01:10:00
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.out
 
@@ -25,6 +26,10 @@ BENCH_ROOT="${BENCH_ROOT:-/network/scratch/c/cesar.valdez/cellgemma-bench}"
 REPO="${REPO:-$BENCH_ROOT/manylatents-omics}"
 ADATA_NAME="${ADATA_NAME:-NormanWeissman2019_filtered.h5ad}"
 DECODER="${DECODER:-norman}"
+# The batch size the long job will use. The point is to prove it fits in this GPU first.
+BATCH_SIZE="${BATCH_SIZE:-16}"
+# The token cap the long job runs with. The memory probe forces generations to this length.
+MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-8192}"
 CONDITION_KEY="${CONDITION_KEY:-perturbation}"
 CONTROL_VALUE="${CONTROL_VALUE:-control}"
 TARGET_LIBRARY_SIZE="${TARGET_LIBRARY_SIZE:-12441}"
@@ -40,6 +45,8 @@ cd "$REPO"
 source "$BENCH_ROOT/venv/bin/activate"
 
 python - <<PY
+import time
+
 import numpy as np
 import torch
 
@@ -66,7 +73,7 @@ from manylatents.singlecell.algorithms import CellGemmaPredictor
 
 predictor = CellGemmaPredictor(
     targets=["MYC"], perturbation_label="Gene activation", decoder=DECODER,
-    weights_path=WEIGHTS, device="cuda", max_new_tokens=256, batch_size=2,
+    weights_path=WEIGHTS, device="cuda", max_new_tokens=256, batch_size=$BATCH_SIZE,
 )
 predictor._ensure_loaded()
 weight_dtype = next(predictor._model.parameters()).dtype
@@ -96,9 +103,11 @@ control = np.log1p(aligned[0] / aligned[0].sum() * $TARGET_LIBRARY_SIZE).astype(
 check("the control cell looks like a cell", 3000 < int((control > 0).sum()) < 12000,
       f"{int((control > 0).sum())} expressed genes")
 
-predicted = predictor.transform(np.stack([control, control]))
+# A FULL batch, not two rows: the long job runs at this batch size.
+batch = np.stack([control] * $BATCH_SIZE)
+predicted = predictor.transform(batch)
 
-check("transform returns one row per control cell", tuple(predicted.shape) == (2, len(genes)),
+check("transform returns one row per control cell", tuple(predicted.shape) == ($BATCH_SIZE, len(genes)),
       str(tuple(predicted.shape)))
 check("predictions are finite", bool(torch.isfinite(predicted).all()))
 check("predictions are non-negative", float(predicted.min()) >= 0.0, f"min {float(predicted.min()):.3g}")
@@ -121,6 +130,28 @@ check("it moved only genes the model listed", moved_symbols <= known,
 # the two draws must not be identical: that was a real bug, a seed that did not advance
 check("two draws on one control cell differ", predictor.generations_[0] != predictor.generations_[1])
 
+# WORST-CASE memory. The checks above ran at a 256-token cap, about 4,750 tokens of context per
+# sequence; the long job allows $MAX_NEW_TOKENS, about 12,700. That is 2.7x the KV cache, so the
+# cheap run says nothing about whether the long one fits. min_new_tokens forces every sequence to
+# the full length, since a natural generation stops early (median 1,286 on the laptop run) and
+# would not reach the worst case.
+predictor.max_new_tokens = $MAX_NEW_TOKENS
+predictor._model.generation_config.min_new_tokens = $MAX_NEW_TOKENS
+torch.cuda.empty_cache()
+torch.cuda.reset_peak_memory_stats()
+probe_start = time.time()
+predictor.transform(batch)
+probe_seconds = time.time() - probe_start
+predictor._model.generation_config.min_new_tokens = None
+peak_gib = torch.cuda.max_memory_allocated() / 2**30
+total_gib = torch.cuda.get_device_properties(0).total_memory / 2**30
+check("a full-length batch of $BATCH_SIZE fits in the GPU", peak_gib < 0.9 * total_gib,
+      f"peak {peak_gib:.1f} GiB of {total_gib:.0f} GiB")
+throughput = $BATCH_SIZE * $MAX_NEW_TOKENS / probe_seconds
+print(f"      worst case: {probe_seconds:.0f}s for $BATCH_SIZE x $MAX_NEW_TOKENS tokens "
+      f"= {throughput:.0f} tok/s aggregate; 5.3M tokens would take {5.3e6/throughput/3600:.1f} h",
+      flush=True)
+
 print()
 print("FAILURES:", failures if failures else "none")
 raise SystemExit(1 if failures else 0)
@@ -134,7 +165,7 @@ python scripts/cellgemma_perturbation_benchmark.py \
     --weights "$BENCH_ROOT/cellgemma-e4b" \
     --decoder "$DECODER" \
     --perturbation-label "Gene activation" \
-    --n-controls 2 --max-conditions 1 --batch-size 2 \
+    --n-controls 4 --max-conditions 1 --batch-size $BATCH_SIZE \
     --device cuda \
     --out "$BENCH_ROOT/results/smoke"
 

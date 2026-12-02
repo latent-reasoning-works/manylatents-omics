@@ -11,13 +11,16 @@
 #   $BENCH_ROOT/venv/            a Python environment with the singlecell and cellgemma extras
 #
 # The driver appends each prediction to <out>.jsonl and skips what is already there, so a job
-# that hits the time limit is CONTINUED by submitting this script again, not restarted.
+# that hits the time limit is CONTINUED by submitting this script again, not restarted. That is
+# why the limit is 6 hours and not a padded 12: measured on the laptop run, 107 conditions x 20
+# control cells is 2,140 generations and 5.3M output tokens, which is 3.7 h at 400 tokens/s
+# aggregate. Underestimating costs a resubmit; overestimating costs queue time on every run.
 #SBATCH --job-name=cellgemma-bench
 #SBATCH --partition=main
 #SBATCH --gres=gpu:a100l:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
-#SBATCH --time=12:00:00
+#SBATCH --time=06:00:00
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.out
 
@@ -32,7 +35,7 @@ PERTURBATION_LABEL="${PERTURBATION_LABEL:-Gene activation}"
 GROUP_SIZE="${GROUP_SIZE:-3}"
 TARGET_LIBRARY_SIZE="${TARGET_LIBRARY_SIZE:-12441}"
 N_CONTROLS="${N_CONTROLS:-20}"
-BATCH_SIZE="${BATCH_SIZE:-4}"
+BATCH_SIZE="${BATCH_SIZE:-16}"
 OUT="${OUT:-$BENCH_ROOT/results/norman_n${N_CONTROLS}}"
 
 # No HuggingFace download from the compute node: every file comes from --weights.
