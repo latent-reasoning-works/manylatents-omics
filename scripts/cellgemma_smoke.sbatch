@@ -7,7 +7,7 @@
 # Checks, in order, each fatal:
 #   1. torch sees a CUDA device, and torch is a CUDA build
 #   2. the model loads on that device in bfloat16 from the staged local copy, no network
-#   3. one generation returns signed gene tokens that are in the decoder's gene space
+#   3. one generation from a REAL pooled control cell returns signed gene tokens in that space
 #   4. the expression decoder moves the genes the model listed, and nothing else
 #   5. the driver runs end to end on one condition and writes finite scores
 #SBATCH --job-name=cellgemma-smoke
@@ -25,6 +25,9 @@ BENCH_ROOT="${BENCH_ROOT:-/network/scratch/c/cesar.valdez/cellgemma-bench}"
 REPO="${REPO:-$BENCH_ROOT/manylatents-omics}"
 ADATA_NAME="${ADATA_NAME:-NormanWeissman2019_filtered.h5ad}"
 DECODER="${DECODER:-norman}"
+CONDITION_KEY="${CONDITION_KEY:-perturbation}"
+CONTROL_VALUE="${CONTROL_VALUE:-control}"
+TARGET_LIBRARY_SIZE="${TARGET_LIBRARY_SIZE:-12441}"
 
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
@@ -74,11 +77,32 @@ predictor._set_genes(genes)
 check("decoder gene space loaded", len(genes) > 15000, f"{len(genes)} genes")
 check("knowledge-graph sentences loaded", "MYC" in predictor._kg)
 
-# 3 and 4. a generation, and what the decoder did with it
-rng = np.random.default_rng(0)
+# 3 and 4. a generation, and what the decoder did with it.
+# The control cell must be a REAL one. A synthetic cell sentence is out of distribution and the
+# model answers it with a handful of tokens, which fails the length check below for a reason
+# that has nothing to do with the wrapper. Measured: 3 tokens from gamma-distributed noise.
+import scanpy as sc
+import scipy.sparse as sp
+
+from manylatents.singlecell.preprocessing import pseudobulk
+
+adata = sc.read_h5ad("$BENCH_ROOT/$ADATA_NAME")
+symbols = [str(v).upper() for v in adata.var_names]
+first = {}
+for column, symbol in enumerate(symbols):
+    first.setdefault(symbol, column)
+found = np.array([g in first for g in genes])
+columns = np.array([first[g] for g in genes if g in first])
+is_control = (adata.obs["$CONDITION_KEY"].astype(str).values == "$CONTROL_VALUE")
+check("control cells are present", int(is_control.sum()) > 0, f"{int(is_control.sum())} cells")
+pooled, _ = pseudobulk(sp.csr_matrix(adata.X)[np.flatnonzero(is_control)][:, columns],
+                       group_size=3, random_state=0)
 control = np.zeros(len(genes), dtype=np.float32)
-expressed = rng.choice(len(genes), size=4000, replace=False)
-control[expressed] = rng.gamma(2.0, 1.0, size=4000).astype(np.float32)
+control[found] = pooled[0]
+control = np.log1p(control / control.sum() * $TARGET_LIBRARY_SIZE)
+check("the control cell looks like a cell", 3000 < int((control > 0).sum()) < 12000,
+      f"{int((control > 0).sum())} expressed genes")
+
 predicted = predictor.transform(np.stack([control, control]))
 
 check("transform returns one row per control cell", tuple(predicted.shape) == (2, len(genes)),
