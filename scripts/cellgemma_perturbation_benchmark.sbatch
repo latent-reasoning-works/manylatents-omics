@@ -61,16 +61,24 @@ source "$BENCH_ROOT/venv/bin/activate"
 # importing a function added in that very commit. manylatents uses pkgutil.extend_path, so
 # putting $REPO first lets its subpackages win while core still resolves from site-packages.
 export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"
+export REPO
+# The guard reads $REPO from the ENVIRONMENT, not from shell expansion: this heredoc is quoted,
+# so a "$REPO" written inside it stays a literal dollar-R-E-P-O and the comparison can never
+# match. That mistake failed job 12017038 in two seconds, which at least failed loudly.
 python - <<'GUARD'
+import os
 import sys
-import manylatents.singlecell.preprocessing as m
-repo = "$REPO"
-if not m.__file__.startswith(repo):
+
+import manylatents.singlecell.preprocessing as module
+
+repo = os.path.realpath(os.environ["REPO"])
+imported = os.path.realpath(module.__file__)
+if not imported.startswith(repo):
     sys.exit(
-        f"manylatents.singlecell was imported from {m.__file__}, not from the checkout at "
+        f"manylatents.singlecell was imported from {imported}, not from the checkout at "
         f"{repo}. The job would run stale code. Check PYTHONPATH."
     )
-print(f"importing manylatents.singlecell from the checkout: {m.__file__}")
+print(f"importing manylatents.singlecell from the checkout: {imported}")
 GUARD
 
 python scripts/cellgemma_perturbation_benchmark.py \
