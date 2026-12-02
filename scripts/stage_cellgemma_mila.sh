@@ -22,6 +22,8 @@ ADATA_URL="${ADATA_URL:-https://zenodo.org/records/7041849/files/NormanWeissman2
 ADATA_NAME="${ADATA_NAME:-NormanWeissman2019_filtered.h5ad}"
 DECODER="${DECODER:-norman}"
 UV="${UV:-$HOME/.local/bin/uv}"
+# Must name a CUDA build; see the install step below for why `auto` is wrong here.
+TORCH_BACKEND="${TORCH_BACKEND:-cu126}"
 
 mkdir -p "$BENCH_ROOT/results"
 cd "$BENCH_ROOT"
@@ -39,12 +41,20 @@ echo "== environment =="
 if [ ! -x "$BENCH_ROOT/venv/bin/python" ]; then
     "$UV" venv --python 3.12 "$BENCH_ROOT/venv"
 fi
-# --extra cellgemma conflicts with --extra dogma by declaration; this benchmark needs neither
-# dogma nor a torch build from the cpu group.
+# --extra cellgemma conflicts with --extra dogma by declaration; this benchmark needs neither.
+# TORCH_BACKEND is EXPLICIT, never `auto`: this script runs on a login node, which has no GPU, so
+# `auto` resolves to the CPU build and the job would then ignore the GPU it was allocated.
 VIRTUAL_ENV="$BENCH_ROOT/venv" "$UV" pip install --python "$BENCH_ROOT/venv/bin/python" \
     "manylatents-omics[singlecell,cellgemma] @ $REPO" \
-    --torch-backend=auto
-"$BENCH_ROOT/venv/bin/python" -c "import torch, transformers; print('torch', torch.__version__, '| transformers', transformers.__version__)"
+    --torch-backend="$TORCH_BACKEND"
+"$BENCH_ROOT/venv/bin/python" - <<'PY'
+import torch, transformers
+print("torch", torch.__version__, "| transformers", transformers.__version__)
+assert "+cu" in torch.__version__, (
+    f"torch {torch.__version__} is not a CUDA build; the job would run on the CPU. "
+    "Re-run with TORCH_BACKEND set to a CUDA version."
+)
+PY
 
 echo "== model weights =="
 if [ ! -f "$BENCH_ROOT/cellgemma-e4b/model.safetensors.index.json" ]; then
