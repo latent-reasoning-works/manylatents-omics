@@ -55,6 +55,24 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 cd "$REPO"
 source "$BENCH_ROOT/venv/bin/activate"
 
+# The checkout, not whatever the venv happens to hold. The venv has manylatents-omics installed
+# non-editably, so a `git checkout` in $REPO changed nothing about what Python imported: the
+# smoke run of 915024c spent eight minutes of GPU time on the model checks and only then failed
+# importing a function added in that very commit. manylatents uses pkgutil.extend_path, so
+# putting $REPO first lets its subpackages win while core still resolves from site-packages.
+export PYTHONPATH="$REPO${PYTHONPATH:+:$PYTHONPATH}"
+python - <<'GUARD'
+import sys
+import manylatents.singlecell.preprocessing as m
+repo = "$REPO"
+if not m.__file__.startswith(repo):
+    sys.exit(
+        f"manylatents.singlecell was imported from {m.__file__}, not from the checkout at "
+        f"{repo}. The job would run stale code. Check PYTHONPATH."
+    )
+print(f"importing manylatents.singlecell from the checkout: {m.__file__}")
+GUARD
+
 python scripts/cellgemma_perturbation_benchmark.py \
     --adata "$BENCH_ROOT/$ADATA_NAME" \
     --split "$SPLIT_NAME" \

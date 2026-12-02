@@ -37,6 +37,8 @@ else
 fi
 echo "at $(git -C "$REPO" rev-parse --short HEAD)"
 
+# This installs the DEPENDENCIES. The code under test comes from the checkout at run time, via
+# PYTHONPATH in the job scripts, so that a `git checkout` here is immediately what runs.
 echo "== environment =="
 if [ ! -x "$BENCH_ROOT/venv/bin/python" ]; then
     "$UV" venv --python 3.12 "$BENCH_ROOT/venv"
