@@ -40,6 +40,7 @@ __all__ = [
     "detect_doublets",
     "normalize",
     "transform",
+    "pseudobulk",
     "highly_variable_genes",
     "TRANSFORMS",
     "looks_like_counts",
@@ -267,3 +268,59 @@ def transform(X: Any, *, method: str = "log1p") -> np.ndarray:
         raise ValueError(f"transform: method must be one of {TRANSFORMS}, got {method!r}")
     dense = _dense(X)
     return np.sqrt(dense) if method == "sqrt" else np.log1p(dense)
+
+
+def pseudobulk(
+    counts: Any,
+    *,
+    group_size: int,
+    groups: Optional[Sequence] = None,
+    min_groups: int = 1,
+    random_state: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sum raw counts within groups of ``group_size`` cells. Returns ``(pseudobulks, group_of_cell)``.
+
+    Returns a DENSE ``(M, G)`` float32 matrix, where ``M = n_cells // group_size`` per group, and
+    the group index of each input cell, with ``-1`` for a cell that no pseudobulk used. The second
+    return value is what keeps "which cells formed this profile" answerable, in the spirit of this
+    module's filters returning a mask.
+
+    ``groups`` labels each cell with the unit it must not be pooled across — an experimental
+    condition, a perturbation, a donor. Cells are grouped WITHIN each label, and leftover cells
+    beyond a whole multiple of ``group_size`` are dropped, because a group of fewer cells carries a
+    different depth than its neighbours and the point of pooling is comparable depth. A label with
+    fewer than ``min_groups`` whole groups contributes nothing.
+
+    **Grouping is RANDOM within a label**, seeded by ``random_state``. The CellGemma report pools
+    into balanced k-means neighbourhoods in PCA space instead, to keep within-condition
+    heterogeneity; this function does not, and a caller that needs that passes its own ``groups``
+    carrying the neighbourhood assignment. The difference is a real one and is not hidden here.
+
+    Summing RAW counts is the operation — not averaging normalized values. Depth normalization is
+    :func:`normalize` afterwards, on the pooled matrix, which is the order the report uses.
+    """
+    group_size = int(group_size)
+    if group_size < 1:
+        raise ValueError(f"pseudobulk: group_size must be >= 1, got {group_size}")
+    n_cells = counts.shape[0]
+    labels = np.zeros(n_cells, dtype=np.int64) if groups is None else np.asarray(groups)
+    if labels.shape[0] != n_cells:
+        raise ValueError(
+            f"pseudobulk: groups has {labels.shape[0]} entries for {n_cells} cells"
+        )
+    rng = np.random.default_rng(random_state)
+    group_of_cell = np.full(n_cells, -1, dtype=np.int64)
+    members: list = []
+    for label in np.unique(labels):
+        rows = rng.permutation(np.flatnonzero(labels == label))
+        n_groups = len(rows) // group_size
+        if n_groups < min_groups:
+            continue
+        for g in range(n_groups):
+            chunk = rows[g * group_size : (g + 1) * group_size]
+            group_of_cell[chunk] = len(members)
+            members.append(chunk)
+    if not members:
+        return np.zeros((0, counts.shape[1]), dtype=np.float32), group_of_cell
+    pooled = np.stack([np.asarray(counts[chunk].sum(axis=0)).ravel() for chunk in members])
+    return pooled.astype(np.float32, copy=False), group_of_cell

@@ -210,6 +210,7 @@ class CellGemmaPredictor(FoundationEncoder):
         self._genes: List[str] = []
         self._gene_to_idx: dict = {}
         self._mean_shift: Optional[np.ndarray] = None
+        self._n_transforms = 0
         self.generations_: List[str] = []
         if gene_names is not None:
             self._set_genes(gene_names)
@@ -346,7 +347,11 @@ class CellGemmaPredictor(FoundationEncoder):
                 f"Expected (n_cells, {len(self._genes)}) control expression, got {controls.shape}."
             )
         self.generations_ = []
-        torch.manual_seed(self.init_seed)
+        # The model samples, so the seed is what makes a run repeatable. It ADVANCES per call:
+        # seeding with init_seed every time would make two calls on one control cell return the
+        # same text, so averaging over repeated draws would average one draw with itself.
+        torch.manual_seed(self.init_seed + self._n_transforms)
+        self._n_transforms += 1
         return self.encode_batch(list(controls), batch_size=self.batch_size, show_progress=False)
 
     @property

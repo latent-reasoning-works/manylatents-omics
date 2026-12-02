@@ -1,0 +1,62 @@
+#!/bin/bash
+# Score CellGemma against a mean-shift baseline on a held-out perturbation split (Mila).
+#
+# Submit from the Mila LOGIN node; everything below runs on the compute node:
+#     sbatch scripts/cellgemma_perturbation_benchmark.sbatch
+#
+# Expects these to exist already, because a compute node should not be the first place a
+# download is attempted. scripts/stage_cellgemma_mila.sh prepares all three:
+#   $BENCH_ROOT/cellgemma-e4b/   the model repository, including decoders/$DECODER/
+#   $BENCH_ROOT/$ADATA_NAME      raw counts, one row per cell
+#   $BENCH_ROOT/venv/            a Python environment with the singlecell and cellgemma extras
+#
+# The driver appends each prediction to <out>.jsonl and skips what is already there, so a job
+# that hits the time limit is CONTINUED by submitting this script again, not restarted.
+#SBATCH --job-name=cellgemma-bench
+#SBATCH --partition=main
+#SBATCH --gres=gpu:a100l:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=64G
+#SBATCH --time=12:00:00
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.out
+
+set -euo pipefail
+
+BENCH_ROOT="${BENCH_ROOT:-/network/scratch/c/cesar.valdez/cellgemma-bench}"
+REPO="${REPO:-$BENCH_ROOT/manylatents-omics}"
+ADATA_NAME="${ADATA_NAME:-NormanWeissman2019_filtered.h5ad}"
+SPLIT_NAME="${SPLIT_NAME:-splits/norman_gears_simulation_seed1.json}"
+DECODER="${DECODER:-norman}"
+PERTURBATION_LABEL="${PERTURBATION_LABEL:-Gene activation}"
+GROUP_SIZE="${GROUP_SIZE:-3}"
+TARGET_LIBRARY_SIZE="${TARGET_LIBRARY_SIZE:-12441}"
+N_CONTROLS="${N_CONTROLS:-20}"
+BATCH_SIZE="${BATCH_SIZE:-4}"
+OUT="${OUT:-$BENCH_ROOT/results/norman_n${N_CONTROLS}}"
+
+# No HuggingFace download from the compute node: every file comes from --weights.
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export TOKENIZERS_PARALLELISM=false
+
+echo "node $(hostname)  job ${SLURM_JOB_ID:-none}  started $(date -Is)"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+
+cd "$REPO"
+source "$BENCH_ROOT/venv/bin/activate"
+
+python scripts/cellgemma_perturbation_benchmark.py \
+    --adata "$BENCH_ROOT/$ADATA_NAME" \
+    --split "$SPLIT_NAME" \
+    --weights "$BENCH_ROOT/cellgemma-e4b" \
+    --decoder "$DECODER" \
+    --perturbation-label "$PERTURBATION_LABEL" \
+    --group-size "$GROUP_SIZE" \
+    --target-library-size "$TARGET_LIBRARY_SIZE" \
+    --n-controls "$N_CONTROLS" \
+    --batch-size "$BATCH_SIZE" \
+    --device cuda \
+    --out "$OUT"
+
+echo "finished $(date -Is)"
