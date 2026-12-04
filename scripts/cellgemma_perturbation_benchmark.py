@@ -129,6 +129,62 @@ def build_expression_space(adata, genes, *, group_size, target_library_size, see
     return controls, by_targets, pooled, labels, report
 
 
+def predict_jobs(jobs, controls, genes, predictor, sink, batch_size, done=frozenset()):
+    """Predict every job, writing one JSON line per prediction to ``sink``.
+
+    One ``transform`` call carries ONE perturbation and MANY control cells, so a job is a whole
+    condition and its control cells are sent together, in chunks of ``batch_size``. Sending them
+    one at a time is what this function exists to prevent: ``generate`` costs the same for a
+    single sequence as for a batch of them, because it runs until every sequence in the batch
+    stops. Measured on job 12051083, which predicted one cell per call: 153 s per prediction,
+    or 91 h for a 2,140-prediction split, against 13.7 h for the same work in batches of 20.
+
+    ``done`` holds the ``(condition, rep)`` pairs already written, so a resumed job skips them.
+    Reps therefore need not be contiguous within a chunk.
+
+    Returns the number of predictions written.
+    """
+    import torch
+
+    written = 0
+    for group, condition, targets, draws in jobs:
+        todo = [(rep, index) for rep, index in draws if (condition, rep) not in done]
+        if not todo:
+            continue
+        predictor.targets = targets
+        for start in range(0, len(todo), batch_size):
+            chunk = todo[start : start + batch_size]
+            started = time.time()
+            with torch.no_grad():
+                predicted = predictor.transform(controls[[index for _, index in chunk]])
+            # A batch runs until EVERY sequence stops, so its cost is its longest member. A
+            # per-prediction time would be a fiction; the batch's time is recorded once.
+            seconds = round(time.time() - started, 1)
+            rows = predicted.numpy() if hasattr(predicted, "numpy") else np.asarray(predicted)
+            if rows.shape[0] != len(chunk):
+                raise RuntimeError(
+                    f"{condition}: asked for {len(chunk)} predictions, got {rows.shape[0]}"
+                )
+            for position, ((rep, control_index), row) in enumerate(zip(chunk, rows)):
+                moved = np.flatnonzero(row != controls[control_index])
+                sink.write(json.dumps({
+                    "group": group, "condition": condition, "targets": targets, "rep": rep,
+                    "control_index": control_index, "batch_size": len(chunk),
+                    "batch_seconds": seconds,
+                    # generations_ is in batch order, which is the order of `chunk`.
+                    "generation": predictor.generations_[position],
+                    # Sparse: the decoder moves only the genes the model listed.
+                    "predicted": {genes[i]: float(row[i]) for i in moved},
+                }) + "\n")
+                written += 1
+            sink.flush()
+            logger.info(
+                "%s %s reps %d-%d (%d cells) in %.0fs",
+                group, condition, chunk[0][0], chunk[-1][0], len(chunk), seconds,
+            )
+    return written
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
@@ -185,13 +241,18 @@ def main(argv=None) -> int:
             # averaging a draw with itself buys no reduction in sampling noise.
             n_draws = min(args.n_controls, controls.shape[0])
             chosen = rng.choice(controls.shape[0], size=n_draws, replace=False)
-            for rep, control_index in enumerate(chosen):
-                jobs.append((group, condition, targets, rep, int(control_index)))
-    # Breadth first over conditions, so a job stopped early still covers every condition evenly.
-    jobs.sort(key=lambda job: job[3])
+            jobs.append((group, condition, targets, [(rep, int(i)) for rep, i in enumerate(chosen)]))
+    # One job is ONE condition and all of its control cells, because one `transform` call is one
+    # perturbation applied to many cells. Predicting cells one at a time was measured at 153 s
+    # each, or 91 h for this split, since `generate` costs the same for one sequence as for a
+    # batch of them. Conditions therefore complete in order, and a job stopped early covers the
+    # first conditions fully rather than every condition thinly.
+    jobs.sort(key=lambda job: (job[0], job[1]))
     for condition, why in skipped.items():
         logger.warning("skipping %s: %s", condition, why)
-    logger.info("%d conditions, %d predictions to make", len(truth), len(jobs))
+    logger.info(
+        "%d conditions, %d predictions to make", len(truth), sum(len(job[3]) for job in jobs)
+    )
 
     done = set()
     if predictions_path.exists():
@@ -200,23 +261,7 @@ def main(argv=None) -> int:
 
     if not args.score_only:
         with predictions_path.open("a") as sink:
-            for group, condition, targets, rep, control_index in jobs:
-                if (condition, rep) in done:
-                    continue
-                predictor.targets = targets
-                started = time.time()
-                with torch.no_grad():
-                    predicted = predictor.transform(controls[control_index][None, :])
-                row = predicted[0].numpy()
-                sink.write(json.dumps({
-                    "group": group, "condition": condition, "targets": targets, "rep": rep,
-                    "control_index": control_index, "seconds": round(time.time() - started, 1),
-                    "generation": predictor.generations_[0],
-                    # Sparse: the decoder moves only the genes the model listed.
-                    "predicted": {genes[i]: float(row[i]) for i in np.flatnonzero(row != controls[control_index])},
-                }) + "\n")
-                sink.flush()
-                logger.info("%s %s rep %d in %.0fs", group, condition, rep, time.time() - started)
+            predict_jobs(jobs, controls, genes, predictor, sink, args.batch_size, done)
 
     # ── scoring ───────────────────────────────────────────────────────────────
     gene_index = {gene: i for i, gene in enumerate(genes)}

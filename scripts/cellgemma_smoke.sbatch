@@ -26,8 +26,9 @@ BENCH_ROOT="${BENCH_ROOT:-/network/scratch/c/cesar.valdez/cellgemma-bench}"
 REPO="${REPO:-$BENCH_ROOT/manylatents-omics}"
 ADATA_NAME="${ADATA_NAME:-NormanWeissman2019_filtered.h5ad}"
 DECODER="${DECODER:-norman}"
-# The batch size the long job will use. The point is to prove it fits in this GPU first.
-BATCH_SIZE="${BATCH_SIZE:-16}"
+# The batch size the long job will use. The point is to prove it fits in this GPU first. The long
+# job sends one condition per call, so this is N_CONTROLS there; keep the two in step.
+BATCH_SIZE="${BATCH_SIZE:-20}"
 # The token cap the long job runs with. The memory probe forces generations to this length.
 MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-8192}"
 CONDITION_KEY="${CONDITION_KEY:-perturbation}"
@@ -179,15 +180,21 @@ throughput = $BATCH_SIZE * $MAX_NEW_TOKENS / probe_seconds
 # of the time and nearly every batch runs the full length. Dividing total tokens by throughput
 # ignores that and underestimates by about 3x, so the estimate below uses the measured
 # per-batch time directly.
-n_predictions, p_capped = 2140, 0.17
-p_batch_capped = 1 - (1 - p_capped) ** $BATCH_SIZE
-batches = -(-n_predictions // $BATCH_SIZE)
+#
+# The driver sends ONE condition per transform call, in chunks of BATCH_SIZE, so the batch count
+# is per condition and a remainder costs a full batch. At BATCH_SIZE=20 and N_CONTROLS=20 that
+# is one batch per condition; at 16 it is two, and the second holds only 4 cells.
+n_conditions, n_controls, p_capped = 107, 20, 0.17
+n_predictions = n_conditions * n_controls
+chunks_per_condition = -(-n_controls // $BATCH_SIZE)
+batches = n_conditions * chunks_per_condition
+p_batch_capped = 1 - (1 - p_capped) ** min($BATCH_SIZE, n_controls)
 print(f"      worst case: {probe_seconds:.0f}s per full-length batch of $BATCH_SIZE "
       f"= {throughput:.0f} tok/s aggregate", flush=True)
-print(f"      {batches} batches for {n_predictions} predictions; {p_batch_capped*100:.0f}% of "
-      f"batches will contain a capped generation, so expect about "
-      f"{batches * probe_seconds / 3600:.1f} h, not {n_predictions*2499/throughput/3600:.1f} h",
-      flush=True)
+print(f"      {batches} batches ({chunks_per_condition} per condition) for {n_predictions} "
+      f"predictions; {p_batch_capped*100:.0f}% of batches will contain a capped generation, so "
+      f"expect about {batches * probe_seconds / 3600:.1f} h, not "
+      f"{n_predictions*2499/throughput/3600:.1f} h", flush=True)
 
 print()
 print("FAILURES:", failures if failures else "none")
@@ -196,6 +203,9 @@ PY
 
 echo
 echo "== driver end to end, one condition =="
+# From scratch every time. The driver resumes from <out>.jsonl, so a leftover file from an
+# earlier smoke run would be skipped and then asserted over: the test would pass on stale rows.
+rm -f "$BENCH_ROOT/results/smoke.jsonl" "$BENCH_ROOT/results/smoke.json"
 python scripts/cellgemma_perturbation_benchmark.py \
     --adata "$BENCH_ROOT/$ADATA_NAME" \
     --split splits/norman_gears_simulation_seed1.json \
@@ -215,6 +225,18 @@ bad = [r for r in rows if not math.isfinite(r["cellgemma_population"])]
 assert not bad, f"non-finite scores: {bad}"
 assert result["gene_space"]["n_genes_found"] > 15000, result["gene_space"]
 print(f"driver scored {len(rows)} conditions, all finite")
+
+# The DRIVER's own batching, not the predictor's. Job 12051083 passed --batch-size 16 and then
+# handed transform one cell per call, so every generation ran at batch 1 and the split needed
+# 91 h instead of 14 h. Nothing in that run said so. This asserts the batch the driver actually
+# built: 4 control cells of one condition must arrive as ONE batch of 4.
+records = [json.loads(l) for l in open("$BENCH_ROOT/results/smoke.jsonl")]
+assert records, "the driver wrote no predictions"
+widths = {r["batch_size"] for r in records}
+assert widths == {4}, f"the driver did not batch its 4 control cells: batch sizes {widths}"
+assert len({r["batch_seconds"] for r in records}) == 1, "4 predictions in one batch, one time"
+assert len({r["generation"] for r in records}) == len(records), "every draw must differ"
+print(f"driver batched {len(records)} control cells into one call of {widths.pop()}")
 print("SMOKE PASSED")
 PY
 echo "finished $(date -Is)"

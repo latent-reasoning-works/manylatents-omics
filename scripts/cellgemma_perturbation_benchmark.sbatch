@@ -15,12 +15,17 @@
 #
 # The limit is MEASURED, not guessed, and the measurement is counter-intuitive. `generate` runs a
 # batch until EVERY sequence stops, so a batch costs its LONGEST member. 17% of generations hit
-# the 8,192-token cap, so a batch of 16 contains a capped one 95% of the time and nearly every
+# the 8,192-token cap, so a batch of 20 contains a capped one 98% of the time and nearly every
 # batch runs the full length. The smoke probe timed a full-length batch of 16 at 502 s on an
-# A100, and 2,140 predictions is 134 such batches: about 18 h, where dividing total tokens by
-# throughput would have said 5.7 h. Larger batches help twice over here, since the per-batch cost
-# is already pinned near the cap: batch 32 is about 9 h, and peak memory at 16 was only 25 GiB of
-# 79 GiB. 12 h plus one resubmit is the compromise at batch 16.
+# A100, and the work is ONE batch per condition: 107 batches, about 14 h, where dividing total
+# tokens by throughput would have said 5.7 h. 12 h plus one resubmit is the compromise.
+#
+# BATCH_SIZE must therefore DIVIDE N_CONTROLS, and the whole-condition batch is the best choice.
+# A remainder costs a full batch: at BATCH_SIZE=16 and N_CONTROLS=20 every condition runs a batch
+# of 16 and then a batch of 4, and the batch of 4 costs what the batch of 16 cost, which is 27 h
+# for the split instead of 14 h. Larger is not free either, only cheap: peak memory at 16 was
+# 25 GiB of 79 GiB, so 20 fits with room, and the smoke test proves it at this exact size before
+# the queue is committed to.
 #SBATCH --job-name=cellgemma-bench
 #SBATCH --partition=main
 #SBATCH --gres=gpu:a100l:1
@@ -44,7 +49,8 @@ PERTURBATION_LABEL="${PERTURBATION_LABEL:-Gene activation}"
 GROUP_SIZE="${GROUP_SIZE:-3}"
 TARGET_LIBRARY_SIZE="${TARGET_LIBRARY_SIZE:-12441}"
 N_CONTROLS="${N_CONTROLS:-20}"
-BATCH_SIZE="${BATCH_SIZE:-16}"
+# One batch per condition: see the note on BATCH_SIZE dividing N_CONTROLS, above.
+BATCH_SIZE="${BATCH_SIZE:-$N_CONTROLS}"
 OUT="${OUT:-$BENCH_ROOT/results/norman_n${N_CONTROLS}}"
 
 # No HuggingFace download from the compute node: every file comes from --weights.
