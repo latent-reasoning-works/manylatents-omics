@@ -25,7 +25,10 @@
 #SBATCH --partition=main
 #SBATCH --gres=gpu:a100l:1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=64G
+# 48G is the per-user ceiling of Mila's main-partition QOS (with cpu=8, gres/gpu=2); a 64G
+# request is rejected outright with QOSMaxMemoryPerUser. The driver needs roughly 10G: the
+# sparse counts and their CSR copy dominate, and the model's weights live on the GPU.
+#SBATCH --mem=48G
 #SBATCH --time=12:00:00
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.out
