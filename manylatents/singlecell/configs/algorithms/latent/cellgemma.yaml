@@ -1,0 +1,15 @@
+# CellGemma: predicted expression of control cells after a perturbation (google/cellgemma-e4b).
+# Input rows: pseudobulked raw counts, scaled to the decoder's library size, then log1p.
+# Set `targets` to the perturbed genes, or `perturbation` to the full perturbation text.
+_target_: manylatents.singlecell.algorithms.CellGemmaPredictor
+datamodule: ${data}
+targets: ???
+perturbation_label: Gene knockdown  # "Gene activation" for CRISPRa
+decoder: k562
+weights_path: null  # local copy of the model repository; required on nodes without internet
+output: expression  # or "delta" (predicted minus control)
+top_k: 1000
+temperature: 0.7
+max_new_tokens: 8192
+batch_size: 1
+device: cuda
