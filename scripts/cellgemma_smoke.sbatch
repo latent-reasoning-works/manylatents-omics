@@ -234,9 +234,16 @@ records = [json.loads(l) for l in open("$BENCH_ROOT/results/smoke.jsonl")]
 assert records, "the driver wrote no predictions"
 widths = {r["batch_size"] for r in records}
 assert widths == {4}, f"the driver did not batch its 4 control cells: batch sizes {widths}"
-assert len({r["batch_seconds"] for r in records}) == 1, "4 predictions in one batch, one time"
 assert len({r["generation"] for r in records}) == len(records), "every draw must differ"
-print(f"driver batched {len(records)} control cells into one call of {widths.pop()}")
+# ONE batch per condition, so one time per condition. --max-conditions is per GROUP, so this
+# run scores one condition from each of the split's 4 groups, not one condition in total.
+by_condition = {}
+for r in records:
+    by_condition.setdefault(r["condition"], set()).add(r["batch_seconds"])
+for condition, times in by_condition.items():
+    assert len(times) == 1, f"{condition}: 4 cells in one batch means one time, got {times}"
+print(f"driver batched {len(records)} control cells into "
+      f"{len(by_condition)} calls of {widths.pop()}, one per condition")
 print("SMOKE PASSED")
 PY
 echo "finished $(date -Is)"
