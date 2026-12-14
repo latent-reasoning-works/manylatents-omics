@@ -23,10 +23,55 @@ Preconfigured Hydra configs are provided for common benchmark datasets:
 | PBMC 68k | ~68,000 | varies | `data=pbmc_68k` |
 | Embryoid Body | varies | varies | `data=embryoid_body` |
 | LARRY in vitro (Weinreb et al. 2020) | ~130,000 with a clone | 2,000 HVGs (+50 PCs) | `data=larry` |
+| scShapeBench (default: SCD-0010) | 8,686 by default | log-normalized genes | `data=scshapebench` |
 
 LARRY is built on first use: `LarryDataModule` (or `manylatents.singlecell.data.larry.load_larry()`) downloads the public in-vitro files from the paper website (about 2.1 GB) into the omics data root and writes `single_cell/larry.h5ad`. The module docstring documents how each column maps to the source. `manylatents.singlecell.sampling.clone_subsample(adata.obs, n)` subsamples whole clones: clones with a day-2 cell and at least three day-4/6 descendants, in seeded random order, up to `n` cells.
 
 ---
+
+## scShapeBench
+
+[scShapeBench](https://huggingface.co/datasets/scShape-Benchmark/scShapeBench)
+provides real single-cell datasets, synthetic point clouds, and shape annotations.
+The files are downloaded explicitly. Imports and loaders do not download data.
+
+On a laptop, from this checkout:
+
+```bash
+uv run python -m scripts.download_scshapebench --subset local
+```
+
+The `local` subset is about 2.6 GB: nine real datasets, all synthetic samples,
+the annotations, aggregated labels, and the dataset README. On a compute node,
+use `--subset all` for the full repository, about 119 GB including sample copies
+and metadata. Sizes use decimal GB and can change. The current file listing
+has 105 real datasets; the upstream dataset card still states 102.
+No credentials are required.
+
+Files go to `${omics_data:}/scshapebench`; `MANYLATENTS_DATA` changes the data root,
+and `--output-dir` overrides the complete destination. Re-running resumes downloads.
+The default config uses `data/sample/SCD-0010.h5ad` with `leiden` as the per-cell
+label. Override `data.adata_path` to load another real dataset through `AnnDataModule`.
+
+`manylatents.singlecell.data.scshapebench.load_shape_labels()` returns labels for
+each dataset. Its default `high_support` marks a class active when at least five
+annotators selected it and omits datasets with no active class. Several classes
+can be active. The four published alternatives are `majority`, `soft`,
+`confidence_weighted`, and `union`.
+
+In the same module, `list_real()` lists local real files and `real_path(id)` finds
+one, preferring `data/scRNAseq` over `data/sample`. `list_synthetic()` lists only
+samples with both array and metadata files. `load_synthetic(id)` returns noisy
+and clean points, the true graph, and metadata. Missing directories or requested
+files raise `FileNotFoundError`; existing empty directories list no samples.
+These helpers accept `root=` as the complete scShapeBench directory.
+
+Credit: scShape-Benchmark, *scShapeBench*, [arXiv:2605.12662](https://arxiv.org/abs/2605.12662).
+The dataset card declares [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/),
+which requires appropriate credit when sharing or adapting the data.
+Keep the downloaded README and identify any changes when redistributing data.
+The loader code is covered by this repository's Apache-2.0 licence; no upstream
+code is vendored by these loaders.
 
 ## Key Classes
 
