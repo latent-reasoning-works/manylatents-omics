@@ -164,3 +164,73 @@ def test_synthetic_listing_ignores_noncanonical_files(tmp_path):
     (folder / 'sample_00004.npz').mkdir()
     (folder / 'sample_00004.json').touch()
     assert sb.list_synthetic(tmp_path) == [2, 10]
+
+
+@pytest.mark.parametrize('annotators', [0, 4, 5, 9])
+def test_high_support_is_an_absolute_count(tmp_path, annotators):
+    folder = tmp_path / 'labels'
+    folder.mkdir()
+    pd.DataFrame(
+        [('SCD-0001', i, 1, 0, 0, 0) for i in range(annotators)],
+        columns=['dataset_id', 'annotator_id', *CLASSES],
+    ).to_parquet(folder / 'annotations.parquet')
+    labels = sb.load_shape_labels(root=tmp_path)
+    assert labels == ({'SCD-0001': dict(zip(CLASSES, [1, 0, 0, 0]))} if annotators >= 5 else {})
+
+
+@pytest.mark.parametrize('aggregation', sb.PUBLISHED_AGGREGATIONS)
+def test_all_published_aggregations_preserve_values(tmp_path, aggregation):
+    folder = tmp_path / 'labels'
+    folder.mkdir()
+    values = [0.125, 0.5, 0.75, 1.0]
+    pd.DataFrame(
+        [('SCD-0001', aggregation, *values), ('SCD-0002', 'ignored', *values)],
+        columns=['dataset_id', 'aggregation', *CLASSES],
+    ).to_parquet(folder / 'labels.parquet')
+    assert sb.load_shape_labels(aggregation, tmp_path) == {'SCD-0001': dict(zip(CLASSES, values))}
+
+
+def test_config_is_discovered_and_loads_offline(tmp_path, monkeypatch):
+    import anndata as ad
+    from hydra import compose, initialize_config_module
+    from hydra.utils import instantiate
+
+    monkeypatch.setenv('MANYLATENTS_DATA', str(tmp_path))
+    path = tmp_path / 'scshapebench/data/sample/SCD-0010.h5ad'
+    path.parent.mkdir(parents=True)
+    ad.AnnData(
+        X=np.ones((3, 2), dtype=np.float32),
+        obs=pd.DataFrame({'leiden': ['0', '1', '0']}, index=['a', 'b', 'c']),
+    ).write_h5ad(path)
+    with initialize_config_module(config_module='manylatents.configs', version_base=None):
+        config = compose(config_name='config', overrides=['data=scshapebench'])
+    dm = instantiate(config.data)
+    dm.setup()
+    assert len(dm.train_dataset) == 3
+    assert dm.train_dataset is dm.test_dataset
+
+
+def test_import_does_not_download(monkeypatch):
+    import importlib
+    import huggingface_hub
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('import triggered a download')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(huggingface_hub, 'snapshot_download', forbidden)
+        importlib.reload(dl)
+        importlib.reload(sb)
+    importlib.reload(dl)
+
+
+def test_download_all_and_cli_default(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(dl, 'snapshot_download', lambda **kw: calls.append(kw) or kw['local_dir'])
+    dl.download('all', tmp_path)
+    assert calls[-1]['allow_patterns'] is None
+    monkeypatch.setenv('MANYLATENTS_DATA', str(tmp_path))
+    monkeypatch.setattr('sys.argv', ['download_scshapebench'])
+    dl.main()
+    assert calls[-1]['local_dir'] == str(tmp_path / 'scshapebench')
+    assert calls[-1]['allow_patterns'] == dl.SUBSETS['local']
