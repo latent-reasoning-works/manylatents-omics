@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Download scShapeBench from Hugging Face into ${omics_data:}/scshapebench.
 
-Usage (from a checkout): python -m scripts.download_scshapebench [--subset local|all]
+Usage (from a checkout): uv run python -m scripts.download_scshapebench [--subset local|all]
 MANYLATENTS_DATA is honored. Re-running resumes; finished files are skipped.
 
 ``local`` (default, ~2.6 GB) is labels, synthetic samples and the 9-dataset
-sample config, enough to develop on a laptop. ``all`` adds the 102 real
-datasets (~116 GB); run it on a cluster node, not a login node.
+sample config, enough to develop on a laptop. ``all`` downloads the full
+repository (~119 GB), including ~116 GB of real datasets, the sample copies,
+and metadata. Sizes are decimal GB from the 2026-12-13 file listing and may
+change. Run ``all`` on a compute node, not a login node.
+
+The public dataset needs no credentials. Data is published by scShape-Benchmark
+under CC BY 4.0: https://huggingface.co/datasets/scShape-Benchmark/scShapeBench.
+Keep its README for attribution; the data licence is separate from this code.
 """
 
 import argparse

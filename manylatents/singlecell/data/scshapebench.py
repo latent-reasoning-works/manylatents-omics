@@ -5,6 +5,11 @@ Files come from the Hugging Face dataset ``scShape-Benchmark/scShapeBench``
 Real datasets are h5ad and load through ``AnnDataModule``
 (``configs/data/scshapebench.yaml``); this module covers what that per-cell
 module cannot: per-dataset shape labels and the synthetic point clouds.
+
+Data attribution: scShape-Benchmark, scShapeBench, arXiv:2605.12662,
+https://huggingface.co/datasets/scShape-Benchmark/scShapeBench (CC BY 4.0).
+These loaders do not vendor upstream code. The data licence is separate
+from this repository's Apache-2.0 code licence.
 """
 
 import json
@@ -23,8 +28,9 @@ PUBLISHED_AGGREGATIONS = ("majority", "soft", "confidence_weighted", "union")
 # The benchmark's default label set. It ships only in the scShapeBench GitHub
 # repo (benchmarks/scrnaseq/labels/high_support_labels.json), so it is rebuilt
 # here from the annotations: a class is active when at least 5 annotators chose
-# it, and a dataset is kept when any class is active. Checked on 2026-10-29
-# against that file: same 79 datasets, same labels, same per-class support.
+# it, and a dataset is kept when any class is active. Checked on 2026-12-13
+# against that file (Git blob 44c8977f5b3e7d7cba1ecbb5c15243e3093c1a4c):
+# same 79 datasets, same labels, same 316 per-class support values.
 HIGH_SUPPORT_MIN = 5
 
 

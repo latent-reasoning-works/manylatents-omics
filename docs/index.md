@@ -77,7 +77,7 @@ manylatents-omics is organized into three domain modules:
 
 **PopGen** provides the `ManifoldGeneticsDataModule` for loading PCA, admixture, and geographic data from the manifold-genetics pipeline, along with domain-specific metrics like geographic and admixture preservation.
 
-**Single-Cell** provides `AnnDataModule` for loading scRNA-seq, scATAC-seq, and CITE-seq datasets stored in the AnnData `.h5ad` format. Ships with PBMC 3k, 10k, 68k, and Embryoid Body configs.
+**Single-Cell** provides `AnnDataModule` for loading scRNA-seq, scATAC-seq, and CITE-seq datasets stored in the AnnData `.h5ad` format. Ships with PBMC 3k, 10k, 68k, Embryoid Body, LARRY, and scShapeBench configs. See the [dataset guide](singlecell.md) for download instructions and data attribution.
 
 **Dogma** provides pretrained foundation model encoders (ESM3, Evo2, Orthrus, AlphaGenome) that transform biological sequences into dense embeddings, plus the [ClinVar pipeline](clinvar_pipeline.md) for multi-modal geometric analysis.
 
