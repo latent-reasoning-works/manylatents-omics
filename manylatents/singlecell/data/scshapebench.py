@@ -8,6 +8,7 @@ module cannot: per-dataset shape labels and the synthetic point clouds.
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -38,13 +39,16 @@ REAL_DIRS = ("scRNAseq", "sample")
 
 
 def real_path(dataset_id: str, root: Optional[Path] = None) -> Path:
-    """Path to one real dataset's h5ad, e.g. ``real_path("SCD-0010")``."""
+    """Find a local h5ad, preferring scRNAseq over sample; raise if missing."""
     data = scshapebench_root(root) / "data"
     for folder in REAL_DIRS:
         path = data / folder / f"{dataset_id}.h5ad"
-        if path.exists():
+        if path.is_file():
             return path
-    return data / REAL_DIRS[0] / f"{dataset_id}.h5ad"
+    raise FileNotFoundError(
+        f"no {dataset_id}.h5ad under {data} (scRNAseq or sample); "
+        "run uv run python -m scripts.download_scshapebench --subset all"
+    )
 
 
 def list_real(root: Optional[Path] = None) -> list[str]:
@@ -52,7 +56,10 @@ def list_real(root: Optional[Path] = None) -> list[str]:
     data = scshapebench_root(root) / "data"
     if not any((data / folder).is_dir() for folder in REAL_DIRS):
         raise FileNotFoundError(f"no real datasets under {data}; run scripts.download_scshapebench")
-    return sorted({p.stem for folder in REAL_DIRS for p in (data / folder).glob("*.h5ad")})
+    return sorted({
+        p.stem for folder in REAL_DIRS for p in (data / folder).glob("*.h5ad")
+        if p.is_file()
+    })
 
 
 def load_shape_labels(aggregation: str = "high_support", root: Optional[Path] = None) -> dict:
@@ -84,12 +91,21 @@ def load_shape_labels(aggregation: str = "high_support", root: Optional[Path] = 
 
 
 def list_synthetic(root: Optional[Path] = None) -> list[int]:
-    """Sample ids of the synthetic samples present locally."""
+    """Ids with both the canonical .npz and .json files present locally.
+
+    Incomplete pairs and unrelated filenames are omitted. An existing empty
+    directory returns []; a missing directory raises FileNotFoundError.
+    """
     folder = scshapebench_root(root) / "data" / "synthetic"
     if not folder.is_dir():
         # An empty list here would let a caller build an empty table without noticing.
         raise FileNotFoundError(f"no synthetic samples at {folder}; run scripts.download_scshapebench")
-    return sorted(int(p.stem.removeprefix("sample_")) for p in folder.glob("sample_*.npz"))
+    return sorted(
+        int(p.stem.removeprefix("sample_")) for p in folder.glob("sample_*.npz")
+        if re.fullmatch(r"sample_[0-9]{5,}", p.stem)
+        and p.stem == f"sample_{int(p.stem.removeprefix('sample_')):05d}"
+        and p.is_file() and p.with_suffix(".json").is_file()
+    )
 
 
 def load_synthetic(sample_id: int, root: Optional[Path] = None) -> dict:
@@ -99,6 +115,13 @@ def load_synthetic(sample_id: int, root: Optional[Path] = None) -> dict:
     ``node_positions`` keyed by ``str(node)``) so it can be scored unchanged.
     """
     stem = scshapebench_root(root) / "data" / "synthetic" / f"sample_{sample_id:05d}"
+    for suffix in (".npz", ".json"):
+        path = stem.with_suffix(suffix)
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"missing synthetic sample file {path}; "
+                "run uv run python -m scripts.download_scshapebench"
+            )
     with np.load(f"{stem}.npz", allow_pickle=False) as arrays:
         nodes = arrays["nodes"].tolist()
         graph = {

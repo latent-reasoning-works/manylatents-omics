@@ -124,3 +124,43 @@ def test_listing_a_missing_folder_raises(tmp_path):
         sb.list_synthetic(root=tmp_path)
     with pytest.raises(FileNotFoundError, match="no real datasets"):
         sb.list_real(root=tmp_path)
+
+
+def test_partial_real_download(tmp_path):
+    data = tmp_path / 'data'
+    sample = data / 'sample'
+    full = data / 'scRNAseq'
+    sample.mkdir(parents=True)
+    full.mkdir()
+    assert sb.list_real(tmp_path) == []
+    (sample / 'SCD-0010.h5ad').touch()
+    (full / 'SCD-0010.h5ad').mkdir()  # A directory is not a dataset.
+    assert sb.real_path('SCD-0010', tmp_path) == sample / 'SCD-0010.h5ad'
+    (full / 'SCD-0010.h5ad').rmdir()
+    (full / 'SCD-0010.h5ad').touch()
+    assert sb.real_path('SCD-0010', tmp_path) == full / 'SCD-0010.h5ad'
+    assert sb.list_real(tmp_path) == ['SCD-0010']
+    with pytest.raises(FileNotFoundError, match='SCD-9999.h5ad'):
+        sb.real_path('SCD-9999', tmp_path)
+
+
+@pytest.mark.parametrize('missing', ['.npz', '.json'])
+def test_partial_synthetic_download(tmp_path, missing):
+    _synthetic(tmp_path, 7)
+    folder = tmp_path / 'data/synthetic'
+    (folder / f'sample_00007{missing}').unlink()
+    assert sb.list_synthetic(tmp_path) == []
+    with pytest.raises(FileNotFoundError, match='missing synthetic sample file'):
+        sb.load_synthetic(7, tmp_path)
+
+
+def test_synthetic_listing_ignores_noncanonical_files(tmp_path):
+    _synthetic(tmp_path, 10)
+    _synthetic(tmp_path, 2)
+    folder = tmp_path / 'data/synthetic'
+    for stem in ['sample_notes', 'sample_3', 'sample_000002']:
+        (folder / f'{stem}.npz').touch()
+        (folder / f'{stem}.json').touch()
+    (folder / 'sample_00004.npz').mkdir()
+    (folder / 'sample_00004.json').touch()
+    assert sb.list_synthetic(tmp_path) == [2, 10]
